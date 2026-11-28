@@ -14,7 +14,8 @@
 |---|---|
 | `bench.py` | прогрев + профили, строка JSONL на профиль |
 | `warmup.py` | только прогрев (тот же конфиг), ничего не пишет |
-| `bench_report.py` | `summary.csv` + графики по concurrency |
+| `bench_report.py` | `summary.csv`, графики по concurrency, страница HTML / Confluence с пояснениями |
+| `confluence_publish.py` | залить страницу из `bench_report.py --confluence` в Confluence Server/DC |
 | `bench.drama3.example.yaml` | Drama 3 (`drama-3`, :48001), прод-голоса, кап кадров по тексту |
 | `bench.s2pro.example.yaml` | S2-Pro |
 
@@ -166,16 +167,33 @@ python bench.py  --config bench.s2pro.example.yaml --skip-warmup
 
 NVML-сэмплы за время профиля, по карте в `gpu.devices[]`: `util_pct`, `mem_used_mb`, `power_w`, `mem_bw_util_pct`. `gpu_monitor.device_index` — физический индекс NVML, список (`[0, 1]`, если вокодер на другой карте) или `"all"`. `util_pct` — доля времени, когда на карте шёл хоть один кернел: на TTS он ~90% уже на малой нагрузке, насыщение по нему не видно — смотрите TTFA и `audio_sec_per_sec`. Высокий `util_pct` при растущем TTFA значит упор в компьют. Рост `mem_used_mb` к потолку — сигнал, что вокодеру скоро не хватит памяти на батч (на 4090 с `mem_fraction_static 0.70` свободного остаётся ~3.4 ГБ).
 
-## `bench_report.py` — графики и таблица
+## `bench_report.py` — графики, таблица, страница для Confluence
 
 ```bash
-python bench_report.py --runs artifacts/records/drama3.1x6000pro.sglang-omni --out-dir plots/drama3
+# отчёт прогона: графики с числами у точек + HTML + Confluence
+python bench_report.py --runs artifacts/records/drama3.1x6000pro.sglang-omni \
+    --out-dir artifacts/records/drama3.1x6000pro.sglang-omni/report --annotate --html --confluence
+# сравнение прогонов
 python bench_report.py --runs artifacts/records/A artifacts/records/B --only dialog --out-dir plots/a-vs-b
 ```
 
-- `summary.csv` — строка на профиль каждого прогона: TTFA, старт воспроизведения, TTFA и RTF сегмента, доля реплик с запинкой, пауза между сегментами, секунды речи в секунду, доля `finish=length`, лишние резы WS, GPU;
-- `<семейство>.png` (`fixed`, `dialog`, …) — 8 графиков по concurrency, линия на вариант (ws / http dN / длина текста); при нескольких прогонах — линия на прогон × вариант (до 8 линий, иначе сузить `--only` / `--runs`).
-  Пунктир на RTF — 1.0 (реальное время), на «секундах речи в секунду» — `= concurrency` (все слушатели получают звук в реальном времени).
+Что получается в `--out-dir`:
+
+- `summary.csv` — строка на профиль каждого прогона: TTFA (p50/p95/p99), старт воспроизведения, E2E, TTFA/E2E/RTF сегмента, доля реплик с запинкой и тишина p95, пауза между сегментами, секунды речи в секунду, доля `finish=length`, лишние резы WS, GPU;
+- `<семейство>/overview.png` (`fixed`, `dialog`, …) — главные метрики на p95 на одном листе;
+- `<семейство>/<метрика>.png` — по картинке на метрику, панели `--percentiles` (по умолчанию p50, p95, p99, mean). Метрики: `ttfa`, `playback_start`, `e2e`, `segment_ttfa`, `segment_e2e`, `rtf` (сегмента), `gap` (пауза между сегментами, только где сегментов больше одного); сводные листы `stalls` (запинки плеера), `throughput`, `reliability`, `gpu`;
+- `confluence_report.html` (`--html`) — одна страница: стенд, таблица навигации (строки — семейства профилей, столбцы — метрики), раздел «Как читать отчёт» (что делает тест, перцентили, симуляция плеера, что считать хорошим), под каждым графиком «Что это» и «Как читать». `--html-img embed` (по умолчанию) кладёт картинки внутрь HTML, `link` — в `html_assets/` по имени файла;
+- `confluence_storage.xml` + `html_assets/*.png` (`--confluence`) — та же страница в storage-формате Confluence Server/DC: картинки как вложения страницы, навигация через макрос anchor.
+
+Ось X — concurrency (логарифмическая), линия на вариант (ws / http dN / длина текста); при нескольких прогонах — линия на прогон × вариант (до 8, иначе сузить `--only` / `--runs`). Пунктир на RTF — 1.0 (реальное время), на «секундах речи в секунду» — `= concurrency`. `--annotate` печатает значение над каждой точкой цветом серии (совпавшие значения один раз серым); без него — имя серии в конце линии. Тексты пояснений — `HOWTO`, `SECTION_HELP`, `METRIC_HELP` в начале `bench_report.py`.
+
+**Публикация в Confluence.** Страница должна уже существовать; скрипт заливает PNG вложениями (создаёт или обновляет) и заменяет тело страницы. Токен — Personal Access Token (Профиль → Настройки → Personal Access Tokens).
+
+```bash
+python confluence_publish.py --base-url https://confluence.example.local --page-id 123456789 \
+    --token "$CONFLUENCE_TOKEN" --body <out-dir>/confluence_storage.xml --assets <out-dir>/html_assets
+# --dry-run — показать, что будет залито, без запросов; --verify-tls false — для самоподписанных сертификатов
+```
 
 ## Drama 3
 
