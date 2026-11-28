@@ -148,18 +148,44 @@ def finish_y(ax, values: List[float], ref: Any, percent: bool) -> None:
     ax.set_ylim(0, top * 1.12)
 
 
+LABEL_SIZE, LABEL_OFFSET_PT = 7.5, 6
+
+
+def reserve_label_room(fig, ax, ends: List[Tuple[float, float, str]]) -> None:
+    """Widen the log2 x range to the right so the longest end-of-line label fits inside the panel."""
+    if not ends:
+        return
+    renderer = fig.canvas.get_renderer()
+    widest = 0.0
+    for *_, text in ends:
+        t = matplotlib.text.Text(text=text, fontsize=LABEL_SIZE)
+        t.set_figure(fig)
+        widest = max(widest, t.get_window_extent(renderer).width)
+    need_px = widest + (LABEL_OFFSET_PT + 4) * fig.dpi / 72.0
+    ax_px = ax.get_window_extent(renderer).width
+    frac = min(need_px / ax_px, 0.45)
+    x0, x1 = ax.get_xlim()
+    span = math.log2(x1 / x0)
+    ax.set_xlim(x0, x0 * 2 ** (span / (1 - frac)))
+
+
 def place_end_labels(fig, ax, ends: List[Tuple[float, float, str]], min_gap_pt: float = 10.0) -> None:
-    """Direct labels at line ends, pushed apart vertically so equal values do not overprint."""
+    """Direct labels at line ends, pushed apart vertically so equal values do not overprint; a stack that
+    would rise above the panel is moved down into it."""
     if not ends:
         return
     to_pt = 72.0 / fig.dpi
     pts = sorted(((ax.transData.transform((x, y))[1] * to_pt, x, y, t) for x, y, t in ends))
     placed: List[float] = []
-    for y_pt, x, y, text in pts:
-        target = y_pt if not placed else max(y_pt, placed[-1] + min_gap_pt)
-        placed.append(target)
-        ax.annotate(text, (x, y), xytext=(6, target - y_pt), textcoords="offset points", fontsize=7.5,
-                    color=INK_2, va="center", annotation_clip=False)
+    for y_pt, *_ in pts:
+        placed.append(y_pt if not placed else max(y_pt, placed[-1] + min_gap_pt))
+    top_pt = ax.get_window_extent().y1 * to_pt
+    overflow = placed[-1] - top_pt
+    if overflow > 0:
+        placed = [p - overflow for p in placed]
+    for (y_pt, x, y, text), target in zip(pts, placed):
+        ax.annotate(text, (x, y), xytext=(LABEL_OFFSET_PT, target - y_pt), textcoords="offset points",
+                    fontsize=LABEL_SIZE, color=INK_2, va="center", annotation_clip=False)
 
 
 def plot_family(df: pd.DataFrame, family: str, out: Path, dpi: int, multi_run: bool) -> None:
@@ -186,6 +212,15 @@ def plot_family(df: pd.DataFrame, family: str, out: Path, dpi: int, multi_run: b
                     markeredgecolor=SURFACE, markeredgewidth=1.5, solid_capstyle="round")
             values += [float(v) for v in s[col]]
             ends.append((float(s["concurrency"].iloc[-1]), float(s[col].iloc[-1]), key[1]))
+        if not values:   # e.g. inter-segment gaps of one-segment turns (fixed_text)
+            for line in list(ax.lines):
+                line.remove()
+            ax.set_ylim(0, 1)
+            ax.set_yticks([])
+            ax.text(0.5, 0.5, "нет данных в этой серии", transform=ax.transAxes, ha="center", va="center",
+                    fontsize=9, color=MUTED)
+            panel_ends.append((ax, ends))
+            continue
         if ref == "diagonal":
             values += [float(c) for c in conc if c <= max(values + [1])]
         finish_y(ax, values, ref, percent)
@@ -205,6 +240,8 @@ def plot_family(df: pd.DataFrame, family: str, out: Path, dpi: int, multi_run: b
              ha="right", fontsize=8, color=MUTED)
     fig.tight_layout(rect=(0, 0.01, 1, 0.92))
     if direct:
+        for ax, ends in panel_ends:
+            reserve_label_room(fig, ax, ends)
         for ax, ends in panel_ends:
             place_end_labels(fig, ax, ends)
     fig.savefig(out, dpi=dpi, facecolor=SURFACE)
