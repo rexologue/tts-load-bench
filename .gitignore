@@ -1,0 +1,12 @@
+# Everything that is not code: data, run records, plots (see README "Записи прогонов")
+artifacts/
+plots/
+results/
+# Local configs: only the *.example.yaml are tracked
+*.yaml
+!bench.*.example.yaml
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/

@@ -1,0 +1,111 @@
+base_url: "http://127.0.0.1:8000"
+model: "fishaudio/s2-pro"
+api_key: null
+
+# Voices: pairs name.wav + name.txt (exact transcript). Registered via /v1/audio/voices
+# as voice_prefix + file stem before the runs. voice_names: voices already on the server.
+voices_dir: "./artifacts/data_for_bench/voices"
+voice_prefix: ""
+# voice_names: ["anastasia-1"]
+register_voices: true
+voice_consent: "bench"
+allow_missing_ref_text: false
+
+messages_dir: "./artifacts/data_for_bench/messages"
+speak_roles: ["assistant"]          # which turns are spoken
+# dialog_max_chars: 400            # drop (never cut) dialog turns longer than this; 0/unset = keep all
+output_jsonl: "./artifacts/records/s2pro.1x4090.sglang-omni/run.jsonl"   # one folder per run, put a copy of this config next to it
+overwrite_output: false             # an existing run.jsonl stops the bench instead of being replaced
+
+request_timeout_sec: 300            # per turn, all segments included
+connect_timeout_sec: 30
+progress_interval_sec: 10            # progress bar refresh; 10-30 s keeps screen/tee logs readable
+pause_between_runs_sec: 3
+seed: 12345
+default_sample_rate: 44100          # used only if the server does not report one
+
+# Free-form; sglang-omni exposes no /metrics, so write down how the server was started.
+server_meta:
+  gpu: "RTX 4090 24GB"
+  mem_fraction_static: 0.70
+  max_running_requests: 64
+
+# Same request fields for http and ws (session.config accepts them too).
+payload:
+  temperature: 0.8
+  top_p: 0.8
+  top_k: 30
+  repetition_penalty: 1.1
+  max_new_tokens: 2048
+  # initial_codec_chunk_frames: 0
+
+# What the prod client sends to TTS.
+chunking:
+  segmenter: "rusenttokenize"       # rusenttokenize | razdel | regex | none
+  min_chars: 30                     # merge short sentences ("Угу.", "Вот.") with the next one
+  max_chars: 250                    # do not merge beyond this
+  merge_short_tail: true
+
+playback:
+  jitter_buffer_ms: 200             # client starts playing after this much audio is buffered
+  min_stall_ms: 10                  # shorter gaps are added to stall_sec but not counted as stalls
+
+ws_split_granularity: "sentence"    # sentence | clause
+ws_send_ahead: 0                    # segments queued on top of the one in flight (max 7)
+segment_interval_ms: 0              # delay between segments becoming available (simulates LLM speed)
+
+gpu_monitor:
+  enabled: true
+  device_index: 0                   # physical NVML index, a list [0, 1] or "all"
+  interval_ms: 200
+
+# Optional: max_new_tokens per segment from text length (see bench.drama3.example.yaml).
+# max_new_tokens_from_text: {chars_per_sec: 6, sec_per_tag: 4, pad_sec: 3}
+
+# Not recorded. Also available standalone: python warmup.py --config <this file>
+warmup:
+  enabled: true
+  # transports: ["http", "ws"]        # default: transports used in runs
+  # concurrency_levels: [1, 4, 16, 64]  # default: 1, 4, 16, ... up to max concurrency in runs
+  turns_per_worker: 2                 # turns per level = max(min_turns_per_level, level * turns_per_worker)
+  min_turns_per_level: 8
+  until_stable: true                  # extra rounds at the top level until p50 segment TTFA settles
+  stable_tolerance: 0.15
+  max_stable_rounds: 5
+
+runs:
+  # Single generation vs text length. http only: ws would re-split the text on .!?
+  - name: "fixed"
+    mode: "fixed_text"
+    transport: "http"
+    target_chars: [50, 150, 300]
+    concurrency: [1, 4, 8, 16, 32]
+    total_requests: 64
+
+  # The prod question: ws (sequential per session) vs http with pipelining.
+  - name: "dialog"
+    mode: "dialog_replay"
+    transport: ["ws", "http"]
+    pipeline_depth: [1, 2]          # http only
+    concurrency: [1, 4, 8, 16, 24, 32, 48, 64]
+    total_requests: 200
+    shuffle: true
+
+  # Same, but sentences arrive from an LLM one by one.
+  # - name: "dialog_llm_paced"
+  #   mode: "dialog_replay"
+  #   transport: ["ws", "http"]
+  #   pipeline_depth: 2
+  #   segment_interval_ms: 600
+  #   concurrency: [8, 16, 32]
+  #   total_requests: 200
+
+  # - name: "mixed"
+  #   mode: "mix"
+  #   transport: "http"
+  #   pipeline_depth: 2
+  #   concurrency: [16, 32]
+  #   total_requests: 200
+  #   components:
+  #     - {name: "turns", mode: "dialog_replay", weight: 4}
+  #     - {name: "long", mode: "fixed_text", target_chars: 400, weight: 1}

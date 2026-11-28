@@ -1,0 +1,110 @@
+# Fish Audio Drama 3 (35B MoE / 3B active, FP8 experts) on SGLang-Omni main 96e99a8, weights drama-3@78e5ab7.
+# Server: /workspace/drama3 on temp (native venv, serve_drama3.sh), port 48001.
+# Run the bench on the server host: the gpu block reads NVML locally.
+base_url: "http://127.0.0.1:48001"
+model: "drama-3"                    # --model-name of serve_drama3.sh
+api_key: null
+
+# Standard production reference voices (wav + exact transcript), 13 voices of 6-14 s.
+voices_dir: "./artifacts/data_for_bench/voices"
+voice_prefix: ""
+register_voices: true
+voice_consent: "bench"
+allow_missing_ref_text: false
+
+messages_dir: "./artifacts/data_for_bench/messages"
+speak_roles: ["assistant"]
+# Prod cuts the bot reply into phrases: a turn never runs past ~30 s of audio. The llm-load-bench dialogues hold
+# monologues up to 34k chars, so drop (never cut) turns longer than this. Drama 3 speaks ~13.2 chars per audio
+# second (tuning runs 2026-11-28): 400 chars ~ 30 s.
+dialog_max_chars: 400
+output_jsonl: "./artifacts/records/drama3.1x6000pro.sglang-omni/run.jsonl"   # one folder per run, put a copy of this config next to it
+overwrite_output: false
+
+request_timeout_sec: 300            # per turn, all segments included
+connect_timeout_sec: 30
+progress_interval_sec: 10
+pause_between_runs_sec: 3
+seed: 12345                         # client-side only (turn order, voices); Drama 3 rejects a request seed
+default_sample_rate: 44100
+
+# sglang-omni has no /metrics: write down how the server was started (serve_drama3.sh prints it).
+server_meta:
+  gpu: "1x RTX PRO 6000 Blackwell Workstation 96GB (sm_120), power limit 425 W"
+  host: "temp (vast.ai)"
+  sglang_omni_commit: "96e99a8"
+  weights: "fishaudio/drama-3@78e5ab7"
+  stack: "torch 2.14.1+cu130, sglang 0.5.23, flashinfer 0.7.2, native venv"
+  serve_env: "upstream defaults + max_running_requests 128 (serve_drama3.sh default), codec_path local"
+  sm120_paths: "attention triton, codebook sampling PyTorch, tower fused off, vocoder overlap decoding"
+
+# Drama 3 accepts: temperature, top_p, top_k, repetition_penalty, max_new_tokens (anything else -> HTTP 400,
+# including seed). Upstream defaults: no top_k on purpose - a main-token cap of 30 lets a stream fall silent
+# after its first phrase (the codebook heads are capped at 30 by the server anyway).
+payload:
+  temperature: 1.0
+  top_p: 0.9
+  max_new_tokens: 2048
+
+# Drama 3 on Russian sometimes runs on or goes silent until max_new_tokens (memory drama3-ru-instability).
+# Cap each segment by its text the way the drama1m generator does (common/lib/drama_gen.js capFrames),
+# so such a take ends near its expected length instead of at 2048 frames (~95 s of audio).
+# Remove the block to measure the raw server behaviour; finish_reasons shows how often the cap is hit.
+max_new_tokens_from_text:
+  chars_per_sec: 6                  # 12 chars per 2 s
+  sec_per_tag: 4
+  pad_sec: 3
+  frames_per_sec: 21.533            # 44100 / 2048
+
+chunking:
+  segmenter: "rusenttokenize"
+  min_chars: 30
+  max_chars: 250
+  merge_short_tail: true
+
+playback:
+  jitter_buffer_ms: 200
+  min_stall_ms: 10
+
+ws_split_granularity: "sentence"
+ws_send_ahead: 0
+segment_interval_ms: 0
+
+gpu_monitor:
+  enabled: true
+  device_index: 0
+  interval_ms: 200
+
+warmup:
+  enabled: true
+  turns_per_worker: 2
+  min_turns_per_level: 8
+  until_stable: true
+  stable_tolerance: 0.15
+  max_stable_rounds: 5
+
+runs:
+  # Single generation vs text length. http only: ws would re-split the text on .!?
+  - name: "fixed"
+    mode: "fixed_text"
+    transport: "http"
+    target_chars: [50, 150, 300]
+    concurrency: [1, 4, 8, 16, 32]
+    total_requests: 64
+
+  # ws (sequential per session) vs http with pipelining. Peak in flight: http d2 c64 = 128 requests.
+  - name: "dialog"
+    mode: "dialog_replay"
+    transport: ["ws", "http"]
+    pipeline_depth: [1, 2]
+    concurrency: [1, 4, 8, 16, 24, 32, 48, 64]
+    total_requests: 200
+    shuffle: true
+
+  # - name: "dialog_llm_paced"
+  #   mode: "dialog_replay"
+  #   transport: ["ws", "http"]
+  #   pipeline_depth: 2
+  #   segment_interval_ms: 600
+  #   concurrency: [8, 16, 32]
+  #   total_requests: 200
